@@ -1,0 +1,40 @@
+server:
+  port: 8084
+
+spring:
+  datasource:
+    url: jdbc:h2:mem:orderdb;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+  kafka:
+    bootstrap-servers: localhost:9092
+    producer:
+      properties:
+        max.block.ms: 1000
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost:9999/local-issuer
+
+app:
+  security:
+    enabled: false
+  correlation:
+    header: X-Correlation-Id
+  kafka:
+    topics:
+      order-created: order.created
+      order-status-changed: order.status-changed
+      partitions: 1
+      replicas: 1
+
+logging:
+  level:
+    root: INFO
+    com.ecommerce.orderservice: DEBUG
