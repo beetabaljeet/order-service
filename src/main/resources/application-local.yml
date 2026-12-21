@@ -1,0 +1,20 @@
+# Local run only: docker compose up -d, then
+#   mvn spring-boot:run -Dspring-boot.run.profiles=local
+# Accepts HS256 test tokens signed with the secret below instead of the auth service's keys,
+# so the Postman collection can make its own tokens. Never use this profile in EKS.
+spring:
+  datasource:
+    username: order_user
+    password: ${DB_PASSWORD:order_local_pw}
+
+app:
+  cart:
+    base-url: ${CART_SERVICE_URL:http://localhost:8080}
+  security:
+    local-hmac-secret: ${LOCAL_JWT_SECRET:local-dev-secret-change-me-0123456789abcdef}
+  topics:
+    partitions: 1
+
+logging:
+  level:
+    com.ecommerce.orderservice: DEBUG

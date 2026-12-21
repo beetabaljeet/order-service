@@ -1,0 +1,108 @@
+# order-service
+
+Spring Boot 3.5, Java 21. Takes orders at checkout from the customer's cart, saves them with a transactional
+outbox, and follows catalog's stock reservation through Kafka.
+
+## Where it sits in the design
+
+```
+App ─▶ CDN + WAF ─▶ API gateway (JWT checked with JWKS) ─▶ order-service (3 pods on EKS)
+                                                             │  GET /cart (customer's token)
+                                                             ├────────────▶ cart-service ─ Redis (carts)
+                                                             ├─ Order DB (Postgres): orders + outbox
+                                                             ├─ Redis: order:{id} read cache
+                                                             └─ Kafka: order.created ▶ catalog
+                                                                       item.reserved / item.rejected ◀ catalog
+                                                                       order.confirmed ▶ cart (clears bought items)
+```
+
+- **JWT only.** Order service is an OAuth2 resource server. It checks each token with the auth service's
+  public keys (`AUTH_JWKS_URI`, picked by `kid`). The token's subject is the customer id. Guests get 401 and
+  the app sends them to OTP login, then repeats the same request.
+- **Checkout.** `POST /orders` with an `Idempotency-Key` header reads the items from cart service `GET /cart`,
+  forwarding the customer's token. In one transaction it saves the order as PENDING and an `order.created`
+  outbox row, then answers **202** with the order and its `Location`. The same key again returns the same
+  order (`Idempotent-Replayed: true`) without reading the cart again, so a double tap makes one order.
+- **Outbox relay.** A scheduled poller sends unsent outbox rows to Kafka, keyed by order id, and marks them sent.
+  `FOR UPDATE` lets only one of the 3 pods send at a time, so events for one order keep their order.
+- **Reservation results.** `item.reserved` sets CONFIRMED and sends `order.confirmed`, which cart service uses to
+  clear the bought items. `item.rejected` sets REJECTED with the reason. Consumers are idempotent
+  (`processed_events`), and bad events go to `<topic>.DLT`.
+- **Reads.** `GET /orders/{id}` reads Redis first (`order:{id}`, 10 minute TTL) and falls back to Order DB.
+  The entry is removed after every status change. If Redis is down, reads go to the database.
+- Order service no longer reads or writes cart data, and no longer keeps local copies of customers and prices:
+  the customer comes from the token and the prices from the cart at checkout.
+
+Event payloads: [docs/event-contracts.md](docs/event-contracts.md).
+
+## API
+
+| Method | Path | Who | Result |
+|---|---|---|---|
+| POST | `/orders` + `Idempotency-Key` header | customer | 202, PENDING order from the cart |
+| GET | `/orders/{id}` | owner | 200, or 404 for someone else's order |
+| GET | `/orders?page=0&size=20` | customer | the customer's orders, newest first |
+| PATCH | `/orders/{id}/status` `{"status":"CANCELLED"}` | owner | cancel a PENDING or CONFIRMED order |
+| PATCH | `/orders/{id}/status` `{"status":"PROCESSING"}` | scope `orders.admin` | PROCESSING, then SHIPPED, then DELIVERED |
+| GET | `/actuator/health/liveness`, `/readiness` | anyone | Kubernetes probes |
+
+Status flow: `PENDING → CONFIRMED → PROCESSING → SHIPPED → DELIVERED`, `PENDING → REJECTED`,
+`PENDING or CONFIRMED → CANCELLED`. CONFIRMED and REJECTED come only from catalog's events (422 through the API).
+Errors are problem details: 400 bad or missing header, 401 no token, 403 not allowed, 404, 409 invalid move,
+422 empty cart, 503 cart service unavailable.
+
+### Cart service contract
+
+`GET {CART_SERVICE_URL}/cart` with the customer's `Authorization: Bearer …` header, answering
+
+```json
+{ "items": [ { "product": "cornflakes", "title": "Corn Flakes", "unitPrice": 2.52, "quantity": 2 } ],
+  "subtotal": 5.04, "tax": 0.63, "total": 5.67 }
+```
+
+`product` is the catalog item id. This is the shape the current `cart-service` returns; it still needs to read
+the user from the token and to consume `order.confirmed`, as in the design.
+
+## Run it locally
+
+```bash
+docker compose up -d                                   # Postgres, Redis, Kafka
+mvn spring-boot:run -Dspring-boot.run.profiles=local   # port 8084, cart service expected on 8080
+```
+
+The `local` profile accepts HS256 test tokens signed with `app.security.local-hmac-secret`, so you don't need the
+auth service. `postman/collection-api.json` makes those tokens itself in a pre-request script. Never use the
+`local` profile in EKS.
+
+## Tests
+
+```bash
+mvn test      # unit and web tests, no Docker needed
+mvn verify    # also OrderFlowIT: real Postgres, Kafka and Redis through Testcontainers (needs Docker)
+```
+
+## Kubernetes
+
+`k8s/` has the Deployment (3 replicas spread over zones, startup, liveness and readiness probes on Actuator,
+preStop delay and graceful shutdown), ClusterIP Service, HPA, PodDisruptionBudget, ConfigMap and an example Secret.
+Build the image with `mvn clean package && docker build -t order-service:1.0.0 .`.
+
+## Configuration
+
+| Env var | Default |
+|---|---|
+| `SERVER_PORT` | 8084 |
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/orderdb`, `order_user`, none |
+| `REDIS_HOST`, `REDIS_PORT` | localhost, 6379 |
+| `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 |
+| `CART_SERVICE_URL` | http://cart-service |
+| `AUTH_JWKS_URI` | http://auth-service/.well-known/jwks.json |
+| `OUTBOX_POLL_INTERVAL_MS`, `OUTBOX_BATCH_SIZE` | 500, 100 |
+| `ORDER_CACHE_TTL` | 10m |
+| `ORDER_TOPIC_PARTITIONS`, `ORDER_TOPIC_REPLICAS` | 3, 1 |
+
+## Known limits
+
+- An order that catalog never answers stays PENDING. A timeout job that cancels old PENDING orders is a next step.
+- One currency is assumed.
+- The cart is read at checkout and not locked, so a change in another tab during checkout isn't in the order.

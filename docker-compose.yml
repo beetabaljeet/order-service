@@ -1,0 +1,36 @@
+# Local dependencies for order-service: Postgres (Order DB), Redis (order cache) and a single Kafka broker.
+#   docker compose up -d
+#   mvn spring-boot:run -Dspring-boot.run.profiles=local
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: order-service-postgres
+    environment:
+      POSTGRES_DB: orderdb
+      POSTGRES_USER: order_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-order_local_pw}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - order-service-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U order_user -d orderdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: order-service-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+
+  kafka:
+    # KRaft mode, no ZooKeeper. Listens on and advertises localhost:9092.
+    image: apache/kafka:3.8.1
+    container_name: order-service-kafka
+    ports:
+      - "9092:9092"
+
+volumes:
+  order-service-pgdata:
