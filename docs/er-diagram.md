@@ -1,6 +1,7 @@
 # order-service ER diagram
 
-The schema is owned by Flyway (`src/main/resources/db/migration/V1__create_order_tables.sql`).
+The schema is owned by Flyway (`src/main/resources/db/migration/`): `V1__create_order_tables.sql` creates the
+tables and `V2__close_schema_gaps.sql` adds the request hash, the `order_items` rules and the `processed_events` index.
 Hibernate runs with `ddl-auto: validate`, so the JPA entities must match it.
 
 order-service has four tables in its own database. Only one real foreign key exists
@@ -21,6 +22,7 @@ erDiagram
         uuid id PK
         varchar customer_id UK "100, NOT NULL, JWT sub"
         varchar idempotency_key UK "100, NOT NULL, Idempotency-Key header"
+        varchar request_hash "64, SHA-256 of the cart, null on old rows"
         varchar status "20, NOT NULL, CHECK in OrderStatus values"
         numeric subtotal "12,2 NOT NULL"
         numeric tax "12,2 NOT NULL"
@@ -34,12 +36,12 @@ erDiagram
     ORDER_ITEMS {
         bigserial id PK
         uuid order_id FK "NOT NULL"
-        int line_no "NOT NULL, 1-based"
+        int line_no "NOT NULL, CHECK > 0, UNIQUE per order"
         varchar catalog_item_id "100, NOT NULL"
         varchar title "255, copied from cart"
-        numeric unit_price "12,2 NOT NULL, price at checkout"
+        numeric unit_price "12,2 NOT NULL, CHECK >= 0, price at checkout"
         int quantity "NOT NULL, CHECK > 0"
-        numeric line_total "12,2 NOT NULL, unit_price x quantity"
+        numeric line_total "12,2 NOT NULL, CHECK >= 0, unit_price x quantity"
     }
 
     OUTBOX_EVENTS {
@@ -56,7 +58,7 @@ erDiagram
     PROCESSED_EVENTS {
         varchar event_id PK "100, eventId of a consumed event"
         varchar topic "100, NOT NULL"
-        timestamptz processed_at "NOT NULL"
+        timestamptz processed_at "NOT NULL, indexed, deleted after 14 days"
     }
 
     CUSTOMER {
@@ -84,6 +86,7 @@ One row per checkout. Entity: `model/Order`.
 | `id` | `UUID` | PK, generated in `OrderService.placeOrder` |
 | `customer_id` | `VARCHAR(100)` | JWT `sub` of the caller. Logical reference to the customer (Keycloak / customer-service) |
 | `idempotency_key` | `VARCHAR(100)` | From the `Idempotency-Key` header (1 to 100 chars) |
+| `request_hash` | `VARCHAR(64)` | SHA-256 hex of the cart the order was made from (`service/RequestHash`: product ids and quantities, sorted; prices left out). `NULL` for orders placed before V2 |
 | `status` | `VARCHAR(20)` | `OrderStatus` enum stored as a string, guarded by `ck_orders_status` |
 | `subtotal`, `tax`, `total` | `NUMERIC(12,2)` | `total = subtotal + tax`, worked out in `Order.addItem` |
 | `reject_reason` | `VARCHAR(500)` | Set only when catalog rejects the reservation |
@@ -92,7 +95,7 @@ One row per checkout. Entity: `model/Order`.
 
 Constraints and indexes:
 
-- `uq_orders_customer_idempotency UNIQUE (customer_id, idempotency_key)`: a repeated checkout with the same key returns the existing order, and two copies of the same request racing each other can't both insert.
+- `uq_orders_customer_idempotency UNIQUE (customer_id, idempotency_key)`: a repeated checkout with the same key returns the existing order, and two copies of the same request racing each other can't both insert. If the repeat's cart has a different `request_hash`, it gets **422** (`IdempotencyKeyReusedException`) instead of the old order. An empty cart (cleared after confirmation), an unreachable cart service, or a `NULL` hash still replays the order.
 - `ck_orders_status`: status must be one of `PENDING, CONFIRMED, REJECTED, PROCESSING, SHIPPED, DELIVERED, CANCELLED`.
 - `idx_orders_customer_created (customer_id, created_at DESC)`: serves "my orders, newest first".
 
@@ -122,14 +125,17 @@ Entity: `model/OrderItem` (`@ManyToOne` to `Order`; `Order` has `@OneToMany(casc
 |---|---|---|
 | `id` | `BIGSERIAL` | PK (`GenerationType.IDENTITY`) |
 | `order_id` | `UUID` | FK → `orders.id`, `ON DELETE CASCADE` |
-| `line_no` | `INT` | 1, 2, 3 … in cart order; the entity loads items ordered by it |
+| `line_no` | `INT` | 1, 2, 3 … in cart order; the entity loads items ordered by it. `CHECK (line_no > 0)` |
 | `catalog_item_id` | `VARCHAR(100)` | Product id from catalog-service. Logical reference, no FK |
 | `title` | `VARCHAR(255)` | Snapshot of the product title, nullable |
-| `unit_price` | `NUMERIC(12,2)` | Price at checkout |
+| `unit_price` | `NUMERIC(12,2)` | Price at checkout. `CHECK (unit_price >= 0)` |
 | `quantity` | `INT` | `CHECK (quantity > 0)` |
-| `line_total` | `NUMERIC(12,2)` | `unit_price × quantity` |
+| `line_total` | `NUMERIC(12,2)` | `unit_price × quantity`. `CHECK (line_total >= 0)` |
 
-Index: `idx_order_items_order_id (order_id)`.
+Constraints and indexes:
+
+- `uq_order_items_order_line UNIQUE (order_id, line_no)`: one order can't have two lines with the same number. Its index starts with `order_id`, so it also serves "items of this order" (V2 dropped the old `idx_order_items_order_id`).
+- `ck_order_items_line_no`, `ck_order_items_unit_price`, `ck_order_items_line_total`, and `quantity > 0` from V1: the database now refuses negative prices and zero quantities, not only `OrderService`.
 
 Relationship: one order has one or more items (an empty cart is refused with `EmptyCartException`, so an order never has zero lines).
 
@@ -163,6 +169,12 @@ in the same transaction as the order update.
 | `event_id` | `VARCHAR(100)` | PK, the `eventId` from catalog-service's event |
 | `topic` | `VARCHAR(100)` | Topic it came from |
 | `processed_at` | `TIMESTAMPTZ` | |
+
+Index: `idx_processed_events_processed_at (processed_at)`, used by the cleanup.
+`messaging/ProcessedEventCleanup` deletes ids older than `app.processed-events.retention` (default 14 days,
+`PROCESSED_EVENTS_RETENTION`) every night at 03:30 (`PROCESSED_EVENTS_CLEANUP_CRON`). Kafka redelivers within
+minutes or hours, so 14 days is far past any redelivery, and an old event that came back anyway is ignored
+because its order is no longer `PENDING`.
 
 ## Data owned by other services
 

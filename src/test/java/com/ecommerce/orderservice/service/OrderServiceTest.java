@@ -1,6 +1,7 @@
 package com.ecommerce.orderservice.service;
 
 import com.ecommerce.orderservice.exception.EmptyCartException;
+import com.ecommerce.orderservice.exception.IdempotencyKeyReusedException;
 import com.ecommerce.orderservice.exception.InvalidOrderStatusTransitionException;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.exception.StatusNotSettableException;
@@ -81,15 +82,94 @@ class OrderServiceTest {
     }
 
     @Test
-    void repeatedIdempotencyKeyReturnsTheSameOrderWithoutReadingTheCart() {
+    void placedOrderStoresTheRequestHashOfTheCart() {
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.empty());
+        when(cartClient.getCart("token")).thenReturn(TestData.cart());
+
+        service.placeOrder("cust-1", "key-1", "token");
+
+        ArgumentCaptor<Order> saved = ArgumentCaptor.forClass(Order.class);
+        verify(orders).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getRequestHash()).isEqualTo(RequestHash.of(TestData.cart())).hasSize(64);
+    }
+
+    @Test
+    void repeatedIdempotencyKeyWithTheSameCartReturnsTheSameOrder() {
         Order existing = TestData.order("cust-1");
         when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.of(existing));
+        when(cartClient.getCart("token")).thenReturn(TestData.cart());
 
         PlaceOrderResult result = service.placeOrder("cust-1", "key-1", "token");
 
         assertThat(result.replayed()).isTrue();
         assertThat(result.order().id()).isEqualTo(existing.getId());
+        verify(orders, never()).saveAndFlush(any());
+        verifyNoInteractions(outbox);
+    }
+
+    @Test
+    void repeatedIdempotencyKeyWithADifferentCartIsRefused() {
+        Order existing = TestData.order("cust-1");
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.of(existing));
+        when(cartClient.getCart("token")).thenReturn(new CartSnapshot(
+                List.of(new CartItem("cornflakes", "Corn Flakes", new BigDecimal("2.52"), 5)),
+                new BigDecimal("12.60"), BigDecimal.ZERO, new BigDecimal("12.60")));
+
+        assertThatThrownBy(() -> service.placeOrder("cust-1", "key-1", "token"))
+                .isInstanceOf(IdempotencyKeyReusedException.class);
+        verify(orders, never()).saveAndFlush(any());
+        verifyNoInteractions(outbox);
+    }
+
+    @Test
+    void repeatedIdempotencyKeyAfterTheCartWasClearedReturnsTheSameOrder() {
+        Order existing = TestData.order("cust-1");
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.of(existing));
+        when(cartClient.getCart("token")).thenReturn(new CartSnapshot(List.of(), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO));
+
+        PlaceOrderResult result = service.placeOrder("cust-1", "key-1", "token");
+
+        assertThat(result.replayed()).isTrue();
+        assertThat(result.order().id()).isEqualTo(existing.getId());
+    }
+
+    @Test
+    void repeatedIdempotencyKeyStillReplaysWhenCartServiceIsDown() {
+        Order existing = TestData.order("cust-1");
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.of(existing));
+        when(cartClient.getCart("token")).thenThrow(new CartUnavailableException("down", null));
+
+        PlaceOrderResult result = service.placeOrder("cust-1", "key-1", "token");
+
+        assertThat(result.replayed()).isTrue();
+        assertThat(result.order().id()).isEqualTo(existing.getId());
+    }
+
+    @Test
+    void orderFromBeforeTheHashWasStoredReplaysWithoutReadingTheCart() {
+        Order legacy = new Order(UUID.randomUUID(), "cust-1", "key-1", null, BigDecimal.ZERO, TestData.NOW);
+        legacy.addItem("cornflakes", "Corn Flakes", new BigDecimal("2.52"), 1);
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1")).thenReturn(Optional.of(legacy));
+
+        PlaceOrderResult result = service.placeOrder("cust-1", "key-1", "token");
+
+        assertThat(result.replayed()).isTrue();
         verifyNoInteractions(cartClient, outbox);
+    }
+
+    @Test
+    void racingRequestWithTheSameKeyButADifferentCartIsRefused() {
+        Order winner = TestData.order("cust-1");
+        when(orders.findByCustomerIdAndIdempotencyKey("cust-1", "key-1"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(winner));
+        when(cartClient.getCart("token")).thenReturn(new CartSnapshot(
+                List.of(new CartItem("weetabix", "Weetabix", new BigDecimal("9.98"), 3)),
+                new BigDecimal("29.94"), BigDecimal.ZERO, new BigDecimal("29.94")));
+        when(orders.saveAndFlush(any())).thenThrow(new DataIntegrityViolationException("duplicate key"));
+
+        assertThatThrownBy(() -> service.placeOrder("cust-1", "key-1", "token"))
+                .isInstanceOf(IdempotencyKeyReusedException.class);
     }
 
     @Test
