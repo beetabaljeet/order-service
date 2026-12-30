@@ -17,7 +17,7 @@ class OrderTest {
 
     @Test
     void totalsAreTheSumOfTheLinesPlusTax() {
-        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", new BigDecimal("1.88"), NOW);
+        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", null, new BigDecimal("1.88"), NOW);
         order.addItem("cornflakes", "Corn Flakes", new BigDecimal("2.52"), 2);
         order.addItem("weetabix", "Weetabix", new BigDecimal("9.98"), 1);
 
@@ -32,7 +32,7 @@ class OrderTest {
 
     @Test
     void rejectKeepsTheReason() {
-        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", BigDecimal.ZERO, NOW);
+        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", null, BigDecimal.ZERO, NOW);
         order.reject("Out of stock", NOW.plusSeconds(1));
 
         assertThat(order.getStatus()).isEqualTo(OrderStatus.REJECTED);
@@ -42,7 +42,7 @@ class OrderTest {
 
     @Test
     void invalidMoveIsRefused() {
-        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", BigDecimal.ZERO, NOW);
+        Order order = new Order(UUID.randomUUID(), "cust-1", "key-1", null, BigDecimal.ZERO, NOW);
 
         assertThatThrownBy(() -> order.moveTo(OrderStatus.SHIPPED, NOW))
                 .isInstanceOf(InvalidOrderStatusTransitionException.class)

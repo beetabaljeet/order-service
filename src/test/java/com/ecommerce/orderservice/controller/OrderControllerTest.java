@@ -4,6 +4,7 @@ import com.ecommerce.orderservice.TestData;
 import com.ecommerce.orderservice.exception.CartUnavailableException;
 import com.ecommerce.orderservice.security.SecurityConfig;
 import com.ecommerce.orderservice.exception.EmptyCartException;
+import com.ecommerce.orderservice.exception.IdempotencyKeyReusedException;
 import com.ecommerce.orderservice.controller.OrderController;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.model.OrderResponse;
@@ -62,6 +63,15 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.items.length()").value(2))
                 .andExpect(jsonPath("$.total").value(16.90));
+    }
+
+    @Test
+    void reusedIdempotencyKeyWithADifferentCartIs422() throws Exception {
+        when(orderService.placeOrder(any(), any(), any())).thenThrow(new IdempotencyKeyReusedException());
+
+        mvc.perform(post("/orders").header("Idempotency-Key", "key-1").with(jwt()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("different cart")));
     }
 
     @Test

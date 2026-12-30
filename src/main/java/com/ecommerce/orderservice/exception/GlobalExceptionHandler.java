@@ -33,7 +33,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, detail);
     }
 
-    @ExceptionHandler({EmptyCartException.class, StatusNotSettableException.class})
+    @ExceptionHandler({EmptyCartException.class, StatusNotSettableException.class, IdempotencyKeyReusedException.class})
     ProblemDetail unprocessable(RuntimeException e) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, e.getMessage());
     }

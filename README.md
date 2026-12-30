@@ -22,12 +22,15 @@ App ─▶ CDN + WAF ─▶ API gateway (JWT checked with JWKS) ─▶ order-ser
 - **Checkout.** `POST /orders` with an `Idempotency-Key` header reads the items from cart service `GET /cart`,
   forwarding the customer's token. In one transaction it saves the order as PENDING and an `order.created`
   outbox row, then answers **202** with the order and its `Location`. The same key again returns the same
-  order (`Idempotent-Replayed: true`) without reading the cart again, so a double tap makes one order.
+  order (`Idempotent-Replayed: true`), so a double tap makes one order. A hash of the cart (product ids and
+  quantities) is stored with the key, and the same key with a different cart gets **422**. An empty cart
+  (already cleared after confirmation) or an unreachable cart service still replays the order.
 - **Outbox relay.** A scheduled poller sends unsent outbox rows to Kafka, keyed by order id, and marks them sent.
   `FOR UPDATE` lets only one of the 3 pods send at a time, so events for one order keep their order.
 - **Reservation results.** `item.reserved` sets CONFIRMED and sends `order.confirmed`, which cart service uses to
   clear the bought items. `item.rejected` sets REJECTED with the reason. Consumers are idempotent
-  (`processed_events`), and bad events go to `<topic>.DLT`.
+  (`processed_events`), and bad events go to `<topic>.DLT`. Handled event ids are deleted after 14 days
+  (`PROCESSED_EVENTS_RETENTION`).
 - **Reads.** `GET /orders/{id}` reads Redis first (`order:{id}`, 10 minute TTL) and falls back to Order DB.
   The entry is removed after every status change. If Redis is down, reads go to the database.
 - Order service no longer reads or writes cart data, and no longer keeps local copies of customers and prices:

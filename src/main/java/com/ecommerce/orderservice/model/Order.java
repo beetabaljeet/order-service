@@ -33,6 +33,9 @@ public class Order {
     @Column(nullable = false)
     private String idempotencyKey;
 
+    /** RequestHash of the cart this order was made from; null for orders placed before it was stored. */
+    private String requestHash;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status;
@@ -66,10 +69,11 @@ public class Order {
         // for JPA
     }
 
-    public Order(UUID id, String customerId, String idempotencyKey, BigDecimal tax, Instant now) {
+    public Order(UUID id, String customerId, String idempotencyKey, String requestHash, BigDecimal tax, Instant now) {
         this.id = id;
         this.customerId = customerId;
         this.idempotencyKey = idempotencyKey;
+        this.requestHash = requestHash;
         this.status = OrderStatus.PENDING;
         this.subtotal = BigDecimal.ZERO;
         this.tax = tax;
@@ -109,6 +113,10 @@ public class Order {
 
     public String getIdempotencyKey() {
         return idempotencyKey;
+    }
+
+    public String getRequestHash() {
+        return requestHash;
     }
 
     public OrderStatus getStatus() {

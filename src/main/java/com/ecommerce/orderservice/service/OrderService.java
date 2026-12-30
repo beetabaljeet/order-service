@@ -1,6 +1,7 @@
 package com.ecommerce.orderservice.service;
 
 import com.ecommerce.orderservice.exception.EmptyCartException;
+import com.ecommerce.orderservice.exception.IdempotencyKeyReusedException;
 import com.ecommerce.orderservice.exception.OrderNotFoundException;
 import com.ecommerce.orderservice.exception.StatusNotSettableException;
 import com.ecommerce.orderservice.model.Order;
@@ -56,24 +57,26 @@ public class OrderService {
     }
 
     /**
-     * Checkout. A repeated Idempotency-Key returns the order already made for it. Otherwise the items come from
+     * Checkout. A repeated Idempotency-Key returns the order already made for it, as long as it is for the same cart
+     * (see {@link RequestHash}); the same key with a different cart is refused with 422. Otherwise the items come from
      * cart service, and the PENDING order and its order.created outbox row are saved in one transaction.
      * The cart is not changed here: cart service clears the bought items when it reads order.confirmed.
      */
     public PlaceOrderResult placeOrder(String customerId, String idempotencyKey, String bearerToken) {
-        Optional<OrderResponse> existing = findExisting(customerId, idempotencyKey);
+        Optional<StoredOrder> existing = findExisting(customerId, idempotencyKey);
         if (existing.isPresent()) {
-            return new PlaceOrderResult(existing.get(), true);
+            return replay(existing.get(), bearerToken);
         }
 
         CartSnapshot cart = cartClient.getCart(bearerToken);
         if (cart.isEmpty()) {
             throw new EmptyCartException();
         }
+        String requestHash = RequestHash.of(cart);
 
         try {
             OrderResponse created = tx.execute(status -> {
-                Order order = new Order(UUID.randomUUID(), customerId, idempotencyKey,
+                Order order = new Order(UUID.randomUUID(), customerId, idempotencyKey, requestHash,
                         cart.tax() == null ? BigDecimal.ZERO : cart.tax(), clock.instant());
                 for (CartItem item : cart.items()) {
                     if (item.product() == null || item.product().isBlank() || item.unitPrice() == null
@@ -92,11 +95,42 @@ public class OrderService {
             log.info("Order {} placed for customer {} with {} items", created.id(), customerId, created.items().size());
             return new PlaceOrderResult(created, false);
         } catch (DataIntegrityViolationException e) {
-            // Two requests with the same key raced; the other one won, so return its order.
+            // Two requests with the same key raced; the other one won, so return its order if it was for the same cart.
             return findExisting(customerId, idempotencyKey)
-                    .map(order -> new PlaceOrderResult(order, true))
+                    .map(order -> sameRequestOrRefuse(order, requestHash))
                     .orElseThrow(() -> e);
         }
+    }
+
+    /**
+     * The key was used before. The cart is read again to check that this is the same checkout. Two cases still
+     * replay without a check: an empty cart, because cart service clears the bought items once the order is
+     * confirmed, so a late retry finds nothing; and a cart service that can't be reached, so a retry never fails
+     * only because cart service is down. Orders from before the hash was stored have none and replay unchecked.
+     */
+    private PlaceOrderResult replay(StoredOrder existing, String bearerToken) {
+        if (existing.requestHash() == null) {
+            return new PlaceOrderResult(existing.order(), true);
+        }
+        CartSnapshot cart;
+        try {
+            cart = cartClient.getCart(bearerToken);
+        } catch (CartUnavailableException e) {
+            log.warn("Cart unavailable while replaying order {}, returned it without the cart check", existing.order().id());
+            return new PlaceOrderResult(existing.order(), true);
+        }
+        if (cart.isEmpty()) {
+            return new PlaceOrderResult(existing.order(), true);
+        }
+        return sameRequestOrRefuse(existing, RequestHash.of(cart));
+    }
+
+    private PlaceOrderResult sameRequestOrRefuse(StoredOrder existing, String requestHash) {
+        if (existing.requestHash() != null && !existing.requestHash().equals(requestHash)) {
+            log.info("Idempotency-Key of order {} reused with a different cart, refused", existing.order().id());
+            throw new IdempotencyKeyReusedException();
+        }
+        return new PlaceOrderResult(existing.order(), true);
     }
 
     /** Redis first, then Order DB. A customer only ever sees their own orders. */
@@ -143,8 +177,12 @@ public class OrderService {
         return OrderResponse.from(order);
     }
 
-    private Optional<OrderResponse> findExisting(String customerId, String idempotencyKey) {
+    private Optional<StoredOrder> findExisting(String customerId, String idempotencyKey) {
         return tx.execute(status -> orders.findByCustomerIdAndIdempotencyKey(customerId, idempotencyKey)
-                .map(OrderResponse::from));
+                .map(order -> new StoredOrder(OrderResponse.from(order), order.getRequestHash())));
+    }
+
+    /** An order found by its Idempotency-Key, with the hash of the cart it was made from. */
+    private record StoredOrder(OrderResponse order, String requestHash) {
     }
 }

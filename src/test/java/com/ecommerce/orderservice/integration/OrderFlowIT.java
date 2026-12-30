@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ecommerce.orderservice.client.CartClient;
 import com.ecommerce.orderservice.repository.OrderRepository;
+import com.ecommerce.orderservice.service.RequestHash;
 import com.ecommerce.orderservice.model.OrderStatus;
 import com.ecommerce.orderservice.outbox.OutboxRepository;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -117,12 +118,13 @@ class OrderFlowIT {
         assertThat(created.get("items")).hasSize(2);
         assertThat(created.get("total").decimalValue()).isEqualByComparingTo("16.90");
 
-        // Same Idempotency-Key again: same order, cart not read again.
+        // Same Idempotency-Key with the same cart: same order. The cart is read again only to compare it.
         mvc.perform(post("/orders").header("Idempotency-Key", "key-1").with(jwt().jwt(j -> j.subject(customer))))
                 .andExpect(status().isAccepted())
                 .andExpect(header().string("Idempotent-Replayed", "true"))
                 .andExpect(jsonPath("$.id").value(orderId.toString()));
-        verify(cartClient, times(1)).getCart(any());
+        verify(cartClient, times(2)).getCart(any());
+        assertThat(orders.findById(orderId).orElseThrow().getRequestHash()).isEqualTo(RequestHash.of(TestData.cart()));
 
         // Catalog reserves the stock. The event is sent twice, as Kafka may redeliver.
         String reserved = "{\"eventId\":\"res-" + orderId + "\",\"orderId\":\"" + orderId + "\"}";

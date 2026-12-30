@@ -77,6 +77,10 @@ app:
     batch-size: ${OUTBOX_BATCH_SIZE:100}
     retention: ${OUTBOX_RETENTION:7d}
     cleanup-cron: ${OUTBOX_CLEANUP_CRON:0 0 3 * * *}
+  processed-events:
+    # Ids of consumed events kept for deduplication, then deleted by ProcessedEventCleanup.
+    retention: ${PROCESSED_EVENTS_RETENTION:14d}
+    cleanup-cron: ${PROCESSED_EVENTS_CLEANUP_CRON:0 30 3 * * *}
   cache:
     ttl: ${ORDER_CACHE_TTL:10m}
   topics:
