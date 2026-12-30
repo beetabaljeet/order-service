@@ -52,7 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Whole flow against real Postgres, Kafka and Redis. Cart service is replaced by a mock. */
-@SpringBootTest(properties = "app.outbox.poll-interval-ms=100")
+@SpringBootTest(properties = {"app.outbox.poll-interval-ms=100", "spring.flyway.enabled=true"})
 @AutoConfigureMockMvc
 @Testcontainers
 class OrderFlowIT {

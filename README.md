@@ -73,6 +73,10 @@ docker compose up -d                                   # Postgres, Redis, Kafka
 mvn spring-boot:run -Dspring-boot.run.profiles=local   # port 8084, cart service expected on 8080
 ```
 
+Flyway is off by default, so create the tables first by running `src/main/resources/db/migration/V1__create_order_tables.sql`
+and then `V2__close_schema_gaps.sql` against the database, or start once with `FLYWAY_ENABLED=true` to let
+Flyway apply them.
+
 The `local` profile accepts HS256 test tokens signed with `app.security.local-hmac-secret`, so you don't need the
 auth service. `postman/collection-api.json` makes those tokens itself in a pre-request script. Never use the
 `local` profile in EKS.
@@ -96,6 +100,7 @@ Build the image with `mvn clean package && docker build -t order-service:1.0.0 .
 |---|---|
 | `SERVER_PORT` | 8084 |
 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | `jdbc:postgresql://localhost:5432/orderdb`, `order_user`, none |
+| `FLYWAY_ENABLED` | false (set true to let Flyway apply `db/migration` at startup) |
 | `REDIS_HOST`, `REDIS_PORT` | localhost, 6379 |
 | `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 |
 | `CART_SERVICE_URL` | http://cart-service |

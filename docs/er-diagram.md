@@ -1,7 +1,9 @@
 # order-service ER diagram
 
-The schema is owned by Flyway (`src/main/resources/db/migration/`): `V1__create_order_tables.sql` creates the
+The schema is defined by the scripts in `src/main/resources/db/migration/`: `V1__create_order_tables.sql` creates the
 tables and `V2__close_schema_gaps.sql` adds the request hash, the `order_items` rules and the `processed_events` index.
+Flyway is off by default (`FLYWAY_ENABLED=false`), so run them by hand in that order, or set `FLYWAY_ENABLED=true`
+to have Flyway apply them at startup.
 Hibernate runs with `ddl-auto: validate`, so the JPA entities must match it.
 
 order-service has four tables in its own database. Only one real foreign key exists
