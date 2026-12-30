@@ -4,6 +4,7 @@ import com.ecommerce.orderservice.model.OrderResponse;
 import com.ecommerce.orderservice.model.PageResponse;
 import com.ecommerce.orderservice.model.PlaceOrderResult;
 import com.ecommerce.orderservice.model.UpdateOrderStatusRequest;
+import com.ecommerce.orderservice.security.SecurityProperties;
 import com.ecommerce.orderservice.service.OrderService;
 
 import jakarta.validation.Valid;
@@ -32,12 +33,14 @@ public class OrderController {
 
     public static final String IDEMPOTENCY_KEY = "Idempotency-Key";
     public static final String REPLAYED = "Idempotent-Replayed";
-    static final String ADMIN_AUTHORITY = "SCOPE_orders.admin";
 
     private final OrderService orderService;
+    /** Spring authority of the Keycloak realm role that may move orders on, ROLE_admin by default. */
+    private final String adminAuthority;
 
-    public OrderController(OrderService orderService) {
+    public OrderController(OrderService orderService, SecurityProperties security) {
         this.orderService = orderService;
+        this.adminAuthority = security.adminAuthority();
     }
 
     /** Checkout from the customer's cart. Answers 202 with the PENDING order; the status changes once catalog replies. */
@@ -70,7 +73,7 @@ public class OrderController {
     @PatchMapping("/{id}/status")
     public OrderResponse changeStatus(@PathVariable UUID id, @Valid @RequestBody UpdateOrderStatusRequest request,
                                       Authentication auth) {
-        boolean admin = auth.getAuthorities().stream().anyMatch(a -> ADMIN_AUTHORITY.equals(a.getAuthority()));
+        boolean admin = auth.getAuthorities().stream().anyMatch(a -> adminAuthority.equals(a.getAuthority()));
         return orderService.changeStatus(auth.getName(), admin, id, request.status());
     }
 }
