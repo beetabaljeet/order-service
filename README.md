@@ -6,7 +6,7 @@ outbox, and follows catalog's stock reservation through Kafka.
 ## Where it sits in the design
 
 ```
-App ─▶ CDN + WAF ─▶ API gateway (JWT checked with JWKS) ─▶ order-service (3 pods on EKS)
+App ─▶ CDN + WAF ─▶ API gateway (Keycloak token checked) ─▶ order-service (3 pods on EKS)
                                                              │  GET /cart (customer's token)
                                                              ├────────────▶ cart-service ─ Redis (carts)
                                                              ├─ Order DB (Postgres): orders + outbox
@@ -16,9 +16,14 @@ App ─▶ CDN + WAF ─▶ API gateway (JWT checked with JWKS) ─▶ order-ser
                                                                        order.confirmed ▶ cart (clears bought items)
 ```
 
-- **JWT only.** Order service is an OAuth2 resource server. It checks each token with the auth service's
-  public keys (`AUTH_JWKS_URI`, picked by `kid`). The token's subject is the customer id. Guests get 401 and
-  the app sends them to OTP login, then repeats the same request.
+- **Keycloak tokens only.** Order service is an OAuth2 resource server for Keycloak realm `shop`
+  (`KEYCLOAK_ISSUER_URI`, default `http://localhost:8180/realms/shop`): RS256 signature with the realm's public
+  keys, expiry, and an `iss` equal to that address. The token's subject is the customer id. Guests get 401 and
+  the app sends them to sign in, then repeats the same request. Cart service checks the same realm, so the token
+  forwarded at checkout is accepted there too.
+- **Admins = realm role `admin`.** `KeycloakRealmRoleConverter` turns `realm_access.roles` into `ROLE_<role>` and
+  keeps scopes as `SCOPE_<scope>`. Moving an order to PROCESSING, SHIPPED or DELIVERED needs `ROLE_admin`, the same
+  role the api-gateway checks (`ADMIN_ROLE` changes the role name). The old scope `orders.admin` no longer counts.
 - **Checkout.** `POST /orders` with an `Idempotency-Key` header reads the items from cart service `GET /cart`,
   forwarding the customer's token. In one transaction it saves the order as PENDING and an `order.created`
   outbox row, then answers **202** with the order and its `Location`. The same key again returns the same
@@ -46,7 +51,7 @@ Event payloads: [docs/event-contracts.md](docs/event-contracts.md). Database tab
 | GET | `/orders/{id}` | owner | 200, or 404 for someone else's order |
 | GET | `/orders?page=0&size=20` | customer | the customer's orders, newest first |
 | PATCH | `/orders/{id}/status` `{"status":"CANCELLED"}` | owner | cancel a PENDING or CONFIRMED order |
-| PATCH | `/orders/{id}/status` `{"status":"PROCESSING"}` | scope `orders.admin` | PROCESSING, then SHIPPED, then DELIVERED |
+| PATCH | `/orders/{id}/status` `{"status":"PROCESSING"}` | realm role `admin` | PROCESSING, then SHIPPED, then DELIVERED |
 | GET | `/actuator/health/liveness`, `/readiness` | anyone | Kubernetes probes |
 
 Status flow: `PENDING → CONFIRMED → PROCESSING → SHIPPED → DELIVERED`, `PENDING → REJECTED`,
@@ -63,8 +68,8 @@ Errors are problem details: 400 bad or missing header, 401 no token, 403 not all
   "subtotal": 5.04, "tax": 0.63, "total": 5.67 }
 ```
 
-`product` is the catalog item id. This is the shape the current `cart-service` returns; it still needs to read
-the user from the token and to consume `order.confirmed`, as in the design.
+`product` is the catalog item id. This is the shape cart-service's `new-design` branch returns; it reads the user
+from the same Keycloak token and consumes `order.confirmed`.
 
 ## Run it locally
 
@@ -77,9 +82,18 @@ Flyway is off by default, so create the tables first by running `src/main/resour
 and then `V2__close_schema_gaps.sql` against the database, or start once with `FLYWAY_ENABLED=true` to let
 Flyway apply them.
 
-The `local` profile accepts HS256 test tokens signed with `app.security.local-hmac-secret`, so you don't need the
-auth service. `postman/collection-api.json` makes those tokens itself in a pre-request script. Never use the
-`local` profile in EKS.
+Tokens come from Keycloak, realm `shop` on http://localhost:8180, the same one the api-gateway uses (start it as
+the api-gateway README says; its `keycloak/shop-realm.json` has the users `customer1` and `admin1`). The service
+reads Keycloak's keys on the first request that brings a token, so it starts even when Keycloak isn't up yet; until
+it is, calls get 401. The `local` profile no longer accepts the old shared HS256 test token. Never use it in EKS.
+
+`postman/collection-api.json` gets `customer1`'s token from Keycloak itself in a pre-request script (password grant,
+local testing only) and uses it for both cart-service and order-service.
+
+If this service runs inside Docker or Kubernetes and reaches Keycloak by another name than the one in the tokens'
+`iss`, keep `KEYCLOAK_ISSUER_URI` as the public address and also set
+`SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWKSETURI` to the realm's certs URL by the inside name, for example
+`http://keycloak:8080/realms/shop/protocol/openid-connect/certs`.
 
 ## Tests
 
@@ -87,6 +101,12 @@ auth service. `postman/collection-api.json` makes those tokens itself in a pre-r
 mvn test      # unit and web tests, no Docker needed
 mvn verify    # also OrderFlowIT: real Postgres, Kafka and Redis through Testcontainers (needs Docker)
 ```
+
+`mvn test` needs no Keycloak. `TestTokens` signs RS256 tokens shaped like Keycloak's (`iss`, `sub`,
+`realm_access.roles`, `scope`) with a key made for the test run, and `TestJwtDecoderConfig` trusts only that key and
+the realm's issuer. `KeycloakTokenTest` sends them through the real security chain: the customer id taken from
+`sub`, the admin role passed on as admin, the old `orders.admin` scope refused, and 401 for expired, forged,
+other-realm and old HS256 tokens.
 
 ## Kubernetes
 
@@ -104,7 +124,8 @@ Build the image with `mvn clean package && docker build -t order-service:1.0.0 .
 | `REDIS_HOST`, `REDIS_PORT` | localhost, 6379 |
 | `KAFKA_BOOTSTRAP_SERVERS` | localhost:9092 |
 | `CART_SERVICE_URL` | http://cart-service |
-| `AUTH_JWKS_URI` | http://auth-service/.well-known/jwks.json |
+| `KEYCLOAK_ISSUER_URI` | http://localhost:8180/realms/shop |
+| `ADMIN_ROLE` | admin |
 | `OUTBOX_POLL_INTERVAL_MS`, `OUTBOX_BATCH_SIZE` | 500, 100 |
 | `ORDER_CACHE_TTL` | 10m |
 | `ORDER_TOPIC_PARTITIONS`, `ORDER_TOPIC_REPLICAS` | 3, 1 |

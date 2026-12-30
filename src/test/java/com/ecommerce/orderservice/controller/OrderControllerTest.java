@@ -146,12 +146,12 @@ class OrderControllerTest {
     }
 
     @Test
-    void adminScopeIsPassedOn() throws Exception {
+    void adminRoleIsPassedOn() throws Exception {
         OrderResponse order = OrderResponse.from(TestData.order("cust-1"));
         when(orderService.changeStatus("ops-1", true, order.id(), OrderStatus.PROCESSING)).thenReturn(order);
 
         mvc.perform(patch("/orders/" + order.id() + "/status")
-                        .with(jwt().jwt(j -> j.subject("ops-1")).authorities(new SimpleGrantedAuthority("SCOPE_orders.admin")))
+                        .with(jwt().jwt(j -> j.subject("ops-1")).authorities(new SimpleGrantedAuthority("ROLE_admin")))
                         .contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"PROCESSING\"}"))
                 .andExpect(status().isOk());
     }

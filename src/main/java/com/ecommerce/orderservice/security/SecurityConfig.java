@@ -1,28 +1,25 @@
 package com.ecommerce.orderservice.security;
 
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpMethod;
-import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
 
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-
 /**
- * Order service is a JWT resource server. Every /orders call needs a valid access token issued by the auth service;
- * Spring checks its signature with the public keys published at the auth service's JWKS address
- * (spring.security.oauth2.resourceserver.jwt.jwk-set-uri), picking the key by the token's kid.
- * The token's subject is the customer id.
+ * Order service is an OAuth2 resource server for Keycloak realm {@code shop}. Every /orders call needs a valid access
+ * token: RS256 signature with the realm's public keys (found through
+ * {@code spring.security.oauth2.resourceserver.jwt.issuer-uri}, key picked by kid), expiry, and {@code iss} equal to
+ * that realm. The token's subject is the customer id. Realm roles ({@code realm_access.roles}) become
+ * {@code ROLE_<role>} and scopes stay {@code SCOPE_<scope>}, see {@link KeycloakRealmRoleConverter}; moving an order to
+ * PROCESSING, SHIPPED or DELIVERED needs the realm role {@code admin} ({@code app.security.admin-role}), the same role
+ * the api-gateway checks. The old scope {@code orders.admin} no longer counts.
  */
 @Configuration
+@EnableConfigurationProperties(SecurityProperties.class)
 public class SecurityConfig {
 
     @Bean
@@ -34,18 +31,14 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/actuator/health/**", "/actuator/health", "/actuator/info").permitAll()
                         .requestMatchers("/orders/**", "/orders").authenticated()
                         .anyRequest().denyAll())
-                .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(keycloakAuthenticationConverter())));
         return http.build();
     }
 
-    /**
-     * Local development only: accept HS256 tokens signed with a shared secret, so you can run the service and the
-     * Postman collection without an auth service. Never enable the "local" profile in EKS.
-     */
-    @Bean
-    @Profile("local")
-    JwtDecoder localJwtDecoder(@Value("${app.security.local-hmac-secret}") String secret) {
-        SecretKeySpec key = new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
-        return NimbusJwtDecoder.withSecretKey(key).macAlgorithm(MacAlgorithm.HS256).build();
+    static JwtAuthenticationConverter keycloakAuthenticationConverter() {
+        JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+        converter.setJwtGrantedAuthoritiesConverter(new KeycloakRealmRoleConverter());
+        return converter;
     }
 }

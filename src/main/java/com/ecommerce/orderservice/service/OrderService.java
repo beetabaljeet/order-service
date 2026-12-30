@@ -156,7 +156,7 @@ public class OrderService {
 
     /**
      * Status changes through the API. Customers may cancel their own PENDING or CONFIRMED orders.
-     * PROCESSING, SHIPPED and DELIVERED need the orders.admin scope. CONFIRMED and REJECTED come only from events.
+     * PROCESSING, SHIPPED and DELIVERED need the Keycloak realm role admin. CONFIRMED and REJECTED come only from events.
      */
     @Transactional
     public OrderResponse changeStatus(String customerId, boolean admin, UUID orderId, OrderStatus target) {
