@@ -33,7 +33,7 @@ App ─▶ CDN + WAF ─▶ API gateway (JWT checked with JWKS) ─▶ order-ser
 - Order service no longer reads or writes cart data, and no longer keeps local copies of customers and prices:
   the customer comes from the token and the prices from the cart at checkout.
 
-Event payloads: [docs/event-contracts.md](docs/event-contracts.md).
+Event payloads: [docs/event-contracts.md](docs/event-contracts.md). Database tables: [docs/er-diagram.md](docs/er-diagram.md).
 
 ## API
 
