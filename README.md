@@ -71,6 +71,11 @@ Errors are problem details: 400 bad or missing header, 401 no token, 403 not all
 `product` is the catalog item id. This is the shape cart-service's `new-design` branch returns; it reads the user
 from the same Keycloak token and consumes `order.confirmed`.
 
+The call is a Spring HTTP interface (`CartApi`, `@HttpExchange` + `@GetExchange`), built by
+`HttpServiceProxyFactory` on the `cartRestClient` bean, so it keeps that client's base URL and connect/read
+timeouts (`CART_CONNECT_TIMEOUT` 2s, `CART_READ_TIMEOUT` 3s). A `RestClient` interceptor copies `X-Correlation-Id`
+onto the call. `CartClient` wraps `CartApi` and turns any error or empty body into a 503.
+
 ## Run it locally
 
 ```bash
