@@ -20,6 +20,15 @@ import java.util.UUID;
 /**
  * Applies catalog's reservation results. Each event is handled once: its id is saved in processed_events in the
  * same transaction as the order change, so a redelivered event is skipped.
+ *
+ * <p>Each handler is one read-write transaction (REQUIRED). The processed_events row, the status change (saved by
+ * dirty checking at commit, no explicit save) and the outbox row commit together or not at all. If anything fails,
+ * all three roll back and Kafka redelivers, so the event is applied once.
+ *
+ * <p>An event that no longer applies (unknown order, order not PENDING, for example item.rejected for an order the
+ * customer already cancelled) returns normally instead of throwing. The transaction then commits with only the
+ * processed_events row, so the event counts as handled and is not retried. That is why no {@code noRollbackFor}
+ * is needed here: nothing is thrown for those cases. The Kafka listener itself has no transaction; it only parses.
  */
 @Component
 public class ReservationResultService {

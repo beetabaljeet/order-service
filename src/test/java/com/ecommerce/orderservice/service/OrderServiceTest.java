@@ -11,7 +11,6 @@ import com.ecommerce.orderservice.model.OrderStatus;
 import com.ecommerce.orderservice.model.PlaceOrderResult;
 import com.ecommerce.orderservice.repository.OrderRepository;
 
-import com.ecommerce.orderservice.NoOpTransactionManager;
 import com.ecommerce.orderservice.TestData;
 import com.ecommerce.orderservice.client.CartClient;
 import com.ecommerce.orderservice.client.CartItem;
@@ -24,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.Clock;
@@ -54,8 +52,10 @@ class OrderServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new OrderService(orders, cartClient, outbox, cache, TestData.properties(),
-                new TransactionTemplate(new NoOpTransactionManager()), Clock.fixed(TestData.NOW, ZoneOffset.UTC));
+        Clock clock = Clock.fixed(TestData.NOW, ZoneOffset.UTC);
+        service = new OrderService(orders, new OrderQueryService(orders),
+                new OrderCreator(orders, outbox, cache, TestData.properties(), clock),
+                cartClient, outbox, cache, TestData.properties(), clock);
         when(orders.saveAndFlush(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -203,6 +203,7 @@ class OrderServiceTest {
                 List.of(new CartItem("cornflakes", "Corn Flakes", null, 1)), null, null, null));
 
         assertThatThrownBy(() -> service.placeOrder("cust-1", "key-1", "token")).isInstanceOf(CartUnavailableException.class);
+        verify(orders, never()).saveAndFlush(any());
         verifyNoInteractions(outbox);
     }
 
