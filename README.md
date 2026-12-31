@@ -76,6 +76,24 @@ The call is a Spring HTTP interface (`CartApi`, `@HttpExchange` + `@GetExchange`
 timeouts (`CART_CONNECT_TIMEOUT` 2s, `CART_READ_TIMEOUT` 3s). A `RestClient` interceptor copies `X-Correlation-Id`
 onto the call. `CartClient` wraps `CartApi` and turns any error or empty body into a 503.
 
+## Transactions
+
+Set per use case, not per class. `TransactionBoundariesTest` checks each boundary through the Spring proxies.
+
+| Use case | Where | Transaction | Why |
+|---|---|---|---|
+| Checkout, as a whole | `OrderService.placeOrder` | none | The cart HTTP call must not hold a DB connection, and a duplicate key can only be turned into a replay after the failed transaction has rolled back. |
+| Idempotency-Key lookup, order reads, order list | `OrderQueryService` | class-level `readOnly = true` | Short read, no dirty checking or flush; Redis and cart calls stay outside. |
+| Save order + items + `order.created` outbox row | `OrderCreator.create` | `REQUIRED`, read-write | All or nothing. Its own bean so the call goes through the proxy (no self-call trap). All failures are unchecked, so the default rollback rule covers them. |
+| Write an outbox row | `OutboxWriter.add` | `MANDATORY` | An event is only ever saved with the change it describes; called without a transaction it fails. |
+| Status change through the API | `OrderService.changeStatus` | `REQUIRED`, read-write | Status (dirty checking) and `order.status-changed` row commit together; a refused move rolls back. Cache evicted after commit. |
+| `item.reserved` / `item.rejected` | `ReservationResultService` | `REQUIRED`, read-write | `processed_events` row, status change and outbox row in one commit, so a redelivery is skipped. An event that no longer applies returns normally and commits, so no `noRollbackFor` is needed. |
+| Send outbox to Kafka | `OutboxRelay.publishPending` | `REQUIRED`, read-write | Rows stay locked `FOR UPDATE` while they are sent and are marked sent only if Kafka took them. Kafka is never called inside an order transaction. |
+| Cleanups | `OutboxRelay.deleteOldPublished`, `ProcessedEventCleanup` | `REQUIRED` | Bulk `DELETE` needs a transaction. |
+
+No `REQUIRES_NEW` is used: nothing here must commit while its caller rolls back. If a checkout-attempt audit is
+added later, that is the place for it, keeping in mind that it takes a second pooled connection per checkout.
+
 ## Run it locally
 
 ```bash
